@@ -203,6 +203,17 @@ onMounted(focusPendingChapter)
         </div>
       </section>
 
+      <router-link to="/exam" class="test-entry card exam-entry">
+        <div class="te-main">
+          <span class="te-mark serif exam-mark">考</span>
+          <div class="te-copy">
+            <h2>模拟考试</h2>
+            <p>标准卷 20 单选 + 10 多选，单选 1 分、多选 2 分，满分 40 分。</p>
+          </div>
+        </div>
+        <span class="te-go">进入模考 →</span>
+      </router-link>
+
       <router-link to="/knowledge" class="test-entry card know-entry">
         <div class="te-main">
           <span class="te-mark serif know-mark">知</span>
@@ -685,6 +696,17 @@ h1 {
   background: var(--accent);
   color: var(--accent-contrast);
   font-weight: 600;
+}
+
+/* ---------- 模拟考试入口 ---------- */
+.exam-entry {
+  margin-top: 10px;
+}
+
+.exam-mark {
+  background: var(--accent-soft);
+  border-color: var(--accent-line);
+  color: var(--accent);
 }
 
 /* ---------- 知识点入口 ---------- */
@@ -1194,7 +1216,8 @@ h1 {
     font-size: 14px;
   }
 
-  .know-entry .te-go {
+  .know-entry .te-go,
+  .exam-entry .te-go {
     align-self: flex-end;
   }
 }

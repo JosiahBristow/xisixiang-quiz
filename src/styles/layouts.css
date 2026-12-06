@@ -1220,6 +1220,10 @@ html[data-layout='douyin'] .done.score {
   html[data-layout='douyin'] .award {
     bottom: calc(78px + env(safe-area-inset-bottom));
   }
+
+  html[data-layout='douyin'] .update-notice {
+    bottom: calc(74px + env(safe-area-inset-bottom));
+  }
 }
 
 /* 侧栏显示时，底部操作条要避开侧栏（放在最后以覆盖基础规则） */

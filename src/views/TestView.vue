@@ -475,6 +475,13 @@ onBeforeUnmount(() => {
             <path d="M5 12h14m0 0-6-6m6 6-6 6" />
           </svg>
         </button>
+        <button class="btn btn-ghost setup-exam" @click="router.push('/exam')">
+          <span>进入模拟考试</span>
+          <small>20 单选 + 10 多选</small>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M5 12h14m0 0-6-6m6 6-6 6" />
+          </svg>
+        </button>
         <button class="setup-back" @click="router.push('/')">先随便刷刷</button>
       </section>
     </div>
@@ -998,6 +1005,24 @@ onBeforeUnmount(() => {
 
 .setup-back:hover {
   color: var(--text-2);
+}
+
+.setup-exam {
+  width: 100%;
+  height: 46px;
+  margin-top: 10px;
+  gap: 8px;
+}
+
+.setup-exam small {
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--muted);
+}
+
+.setup-exam svg {
+  width: 16px;
+  height: 16px;
 }
 
 /* ---------- 答题中 ---------- */
