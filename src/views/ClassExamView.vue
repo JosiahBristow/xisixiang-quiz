@@ -17,7 +17,9 @@ import {
   cancelClassExam,
   classExamMemberLabel,
   createClassExam,
+  createClassExamComment,
   downloadClassExamCsv,
+  fetchClassExamComments,
   fetchClassExamResults,
   finishClassExam,
   getClassExam,
@@ -27,6 +29,7 @@ import {
   saveClassExamAnswers,
   startClassExam,
   submitClassExam,
+  type ClassExamComment,
   type ClassExamResult,
   type ClassExamRoom,
 } from '../lib/classExam'
@@ -57,6 +60,12 @@ const durationMinutes = ref(30)
 const codeInput = ref('')
 const results = ref<ClassExamResult[]>([])
 const resultsLoading = ref(false)
+const comments = ref<ClassExamComment[]>([])
+const commentsOpen = ref(false)
+const commentsLoading = ref(false)
+const commentInput = ref('')
+const commentBusy = ref(false)
+const commentError = ref('')
 const nowTick = ref(Date.now())
 const serverOffset = ref(0)
 const savedAt = ref(0)
@@ -71,6 +80,7 @@ let polling = false
 let saving = false
 let restoring = false
 let lastAutoTry = 0
+let lastCommentId = 0
 
 const isHost = computed(() => Boolean(room.value && auth.user && room.value.host_id === auth.user.id))
 const total = computed(() => questions.value.length)
@@ -125,6 +135,13 @@ const submittedCount = computed(
 const roomSingleCount = computed(() => room.value?.paper.single.length ?? 0)
 const roomMultiCount = computed(() => room.value?.paper.multi.length ?? 0)
 const myMember = computed(() => room.value?.me ?? null)
+const latestComment = computed(() => comments.value[comments.value.length - 1] ?? null)
+const canComment = computed(
+  () =>
+    Boolean(room.value) &&
+    isHost.value &&
+    (room.value?.status === 'waiting' || room.value?.status === 'running'),
+)
 const resultScore = computed(() => myMember.value?.score ?? 0)
 const resultRate = computed(() =>
   paperMax.value ? Math.round((resultScore.value / paperMax.value) * 100) : 0,
@@ -167,10 +184,12 @@ function syncServerTime(data: ClassExamRoom) {
 function applyRoom(data: ClassExamRoom) {
   syncServerTime(data)
   room.value = data
+  if (data.status !== 'cancelled') void loadComments()
 
   if (data.status === 'cancelled') {
     stopPolling()
     stopSaving()
+    commentsOpen.value = false
     error.value = '考试已被取消'
     writeJSON(CODE_KEY, '')
     phase.value = 'lobby'
@@ -468,6 +487,66 @@ async function exportCsv() {
   showToast('成绩表已导出')
 }
 
+async function loadComments() {
+  if (!room.value || commentsLoading.value || !auth.user) return
+  commentsLoading.value = true
+  try {
+    const list = await fetchClassExamComments(room.value.code)
+    const newest = list[list.length - 1]
+    const before = lastCommentId
+    comments.value = list
+    if (newest) lastCommentId = Math.max(lastCommentId, newest.id)
+    if (
+      before > 0 &&
+      newest &&
+      newest.id > before &&
+      newest.user_id !== auth.user.id &&
+      !commentsOpen.value
+    ) {
+      const preview = newest.content.length > 24 ? `${newest.content.slice(0, 24)}…` : newest.content
+      showToast(`主持人：${preview}`)
+    }
+  } catch {
+    /* 评论加载失败不影响考试 */
+  } finally {
+    commentsLoading.value = false
+  }
+}
+
+function openComments() {
+  commentsOpen.value = true
+  commentError.value = ''
+  void loadComments()
+}
+
+async function sendComment() {
+  if (!room.value || !canComment.value || commentBusy.value) return
+  const content = commentInput.value.trim()
+  if (!content) return
+  commentBusy.value = true
+  commentError.value = ''
+  try {
+    const item = await createClassExamComment(room.value.code, content)
+    commentInput.value = ''
+    if (!comments.value.some((c) => c.id === item.id)) {
+      comments.value = [...comments.value, item]
+    }
+    lastCommentId = Math.max(lastCommentId, item.id)
+    showToast('评论已发布')
+  } catch (e) {
+    commentError.value = errText(e)
+  } finally {
+    commentBusy.value = false
+  }
+}
+
+function commentTime(iso: string): string {
+  const date = new Date(iso)
+  if (Number.isNaN(date.getTime())) return ''
+  const pad = (n: number) => String(n).padStart(2, '0')
+  return `${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`
+}
+
 async function leaveExam() {
   if (isHost.value && phase.value === 'waiting' && room.value) {
     if (!window.confirm('取消本场考试并退出？已加入的成员将收到考试取消提示。')) return
@@ -495,6 +574,11 @@ async function leaveExam() {
   restored.value = false
   error.value = ''
   confirmFinish.value = false
+  comments.value = []
+  commentsOpen.value = false
+  commentInput.value = ''
+  commentError.value = ''
+  lastCommentId = 0
   phase.value = 'lobby'
   if (route.query.code) void router.replace({ name: 'class-exam' })
 }
@@ -508,6 +592,8 @@ function exitRun() {
   questions.value = []
   resetAnswers()
   index.value = 0
+  comments.value = []
+  commentsOpen.value = false
   phase.value = 'lobby'
 }
 
@@ -559,11 +645,12 @@ function onBeforeUnload() {
 
 function onKey(e: KeyboardEvent) {
   if (phase.value !== 'running') return
-  if (sheetOpen.value || confirmSubmit.value || confirmFinish.value) {
+  if (sheetOpen.value || confirmSubmit.value || confirmFinish.value || commentsOpen.value) {
     if (e.key === 'Escape') {
       sheetOpen.value = false
       confirmSubmit.value = false
       confirmFinish.value = false
+      commentsOpen.value = false
     }
     return
   }
@@ -724,6 +811,9 @@ onBeforeUnmount(() => {
         <div class="waiting-actions">
           <button class="btn btn-ghost btn-sm" @click="copyText(room.code, '班级码')">复制班级码</button>
           <button class="btn btn-ghost btn-sm" @click="copyText(shareLink, '邀请链接')">复制邀请链接</button>
+          <button class="btn btn-ghost btn-sm" @click="openComments">
+            {{ isHost ? '发评论' : '查看评论' }}{{ comments.length ? ` · ${comments.length}` : '' }}
+          </button>
           <button
             v-if="isHost"
             class="btn btn-primary"
@@ -747,6 +837,11 @@ onBeforeUnmount(() => {
             <span v-if="m.is_me" class="member-me">我</span>
           </li>
         </ul>
+        <button v-if="latestComment" class="comment-preview" @click="openComments">
+          <span class="cp-label">主持人评论</span>
+          <span class="cp-text">{{ latestComment.content }}</span>
+          <span class="cp-go">查看</span>
+        </button>
         <button class="leave-link" @click="leaveExam">
           {{ isHost ? '取消考试并退出' : '退出考试' }}
         </button>
@@ -767,6 +862,17 @@ onBeforeUnmount(() => {
             <b>{{ room.title }}</b>
             <span>{{ index + 1 }} / {{ total }}</span>
           </div>
+          <button
+            class="comment-btn"
+            :class="{ has: comments.length > 0 }"
+            aria-label="查看主持人评论"
+            @click="openComments"
+          >
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M21 15a3 3 0 0 1-3 3H8l-5 3V6a3 3 0 0 1 3-3h12a3 3 0 0 1 3 3Z" />
+            </svg>
+            <span v-if="comments.length">{{ comments.length }}</span>
+          </button>
           <div class="run-timer" :class="{ urgent: countdownUrgent }">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round">
               <circle cx="12" cy="12" r="8.5" />
@@ -902,6 +1008,9 @@ onBeforeUnmount(() => {
           <button v-if="isHost && phase === 'finished'" class="btn btn-primary" :disabled="resultsLoading" @click="exportCsv">
             导出成绩 CSV
           </button>
+          <button class="btn btn-ghost" @click="openComments">
+            查看评论{{ comments.length ? ` · ${comments.length}` : '' }}
+          </button>
           <button class="btn btn-ghost" @click="leaveExam">
             {{ phase === 'finished' ? '返回班级考试' : '退出' }}
           </button>
@@ -1023,6 +1132,64 @@ onBeforeUnmount(() => {
             <button class="btn btn-ghost" @click="confirmFinish = false">取消</button>
             <button class="btn btn-primary" :disabled="busy" @click="finishExam">确认结束</button>
           </div>
+        </div>
+      </div>
+    </transition>
+
+    <transition name="fade">
+      <div v-if="commentsOpen" class="sheet-mask" @click.self="commentsOpen = false">
+        <div class="comment-sheet card">
+          <header class="sheet-head">
+            <div>
+              <b>主持人评论</b>
+              <span>{{ comments.length }} 条 · 自动同步</span>
+            </div>
+            <button class="icon-btn" aria-label="关闭" @click="commentsOpen = false">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+                <path d="M18 6 6 18M6 6l12 12" />
+              </svg>
+            </button>
+          </header>
+          <div class="comment-list">
+            <p v-if="!comments.length" class="comment-empty">
+              {{ isHost ? '还没有评论，发布一条考试提醒吧。' : '主持人还没有发布评论。' }}
+            </p>
+            <div v-for="c in comments" :key="c.id" class="comment-item">
+              <span class="comment-avatar">{{ c.nickname.slice(0, 1) }}</span>
+              <div class="comment-body">
+                <div class="comment-meta">
+                  <b>{{ c.nickname }}</b>
+                  <em v-if="c.is_host">主持人</em>
+                  <span>{{ commentTime(c.created_at) }}</span>
+                </div>
+                <p>{{ c.content }}</p>
+              </div>
+            </div>
+          </div>
+          <div v-if="canComment" class="comment-compose">
+            <input
+              v-model="commentInput"
+              class="input"
+              maxlength="300"
+              placeholder="发布考试提醒或评论…"
+              @keyup.enter="sendComment"
+            />
+            <button
+              class="btn btn-primary btn-sm"
+              :disabled="commentBusy || !commentInput.trim()"
+              @click="sendComment"
+            >
+              {{ commentBusy ? '发布中…' : '发布' }}
+            </button>
+          </div>
+          <p v-else class="comment-readonly">
+            {{
+              room?.status === 'finished'
+                ? '考试已结束，评论已关闭。'
+                : '只有主持人可以发布评论。'
+            }}
+          </p>
+          <p v-if="commentError" class="comment-error">{{ commentError }}</p>
         </div>
       </div>
     </transition>
@@ -1286,6 +1453,43 @@ onBeforeUnmount(() => {
   border: 1px solid var(--line);
 }
 
+.comment-preview {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  margin-top: 12px;
+  padding: 9px 12px;
+  border-radius: 10px;
+  border: 1px dashed var(--accent-line);
+  background: var(--accent-soft);
+  text-align: left;
+}
+
+.cp-label {
+  flex-shrink: 0;
+  font-size: 10px;
+  font-weight: 700;
+  color: var(--accent);
+}
+
+.cp-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  color: var(--text-2);
+}
+
+.cp-go {
+  flex-shrink: 0;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--accent);
+}
+
 .member-avatar {
   display: grid;
   place-items: center;
@@ -1412,6 +1616,36 @@ onBeforeUnmount(() => {
   flex-shrink: 0;
   font-size: 11px;
   color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.comment-btn {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 30px;
+  padding: 0 7px;
+  flex-shrink: 0;
+  border-radius: 8px;
+  color: var(--muted);
+  transition: background-color 0.15s, color 0.15s;
+}
+
+.comment-btn:hover,
+.comment-btn.has {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.comment-btn svg {
+  width: 17px;
+  height: 17px;
+}
+
+.comment-btn span {
+  font-size: 10px;
+  font-weight: 700;
   font-variant-numeric: tabular-nums;
 }
 
@@ -2008,6 +2242,127 @@ onBeforeUnmount(() => {
   box-shadow: var(--shadow);
 }
 
+.comment-sheet {
+  display: flex;
+  flex-direction: column;
+  width: min(520px, 100%);
+  max-height: min(82vh, 680px);
+  padding: 20px;
+  animation: rise 0.22s var(--ease) both;
+}
+
+.comment-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 8px 2px;
+}
+
+.comment-empty {
+  padding: 36px 0;
+  text-align: center;
+  font-size: 12.5px;
+  color: var(--muted);
+}
+
+.comment-item {
+  display: flex;
+  gap: 10px;
+  padding: 11px 0;
+  border-bottom: 1px dashed var(--line);
+}
+
+.comment-item:last-child {
+  border-bottom: 0;
+}
+
+.comment-avatar {
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  flex-shrink: 0;
+  border-radius: 50%;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.comment-body {
+  flex: 1;
+  min-width: 0;
+}
+
+.comment-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 10.5px;
+  color: var(--muted);
+}
+
+.comment-meta b {
+  font-size: 12px;
+  color: var(--text-2);
+}
+
+.comment-meta em {
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 9px;
+  font-style: normal;
+  font-weight: 600;
+}
+
+.comment-meta span {
+  margin-left: auto;
+  font-variant-numeric: tabular-nums;
+}
+
+.comment-body p {
+  margin-top: 4px;
+  font-size: 13px;
+  line-height: 1.7;
+  color: var(--text);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.comment-compose {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+}
+
+.comment-compose .input {
+  height: 38px;
+  font-size: 13px;
+}
+
+.comment-compose .btn {
+  flex-shrink: 0;
+}
+
+.comment-readonly {
+  padding-top: 13px;
+  border-top: 1px solid var(--line);
+  text-align: center;
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+.comment-error {
+  margin-top: 8px;
+  text-align: center;
+  font-size: 11.5px;
+  color: var(--bad);
+}
+
 /* ---------- 响应式 ---------- */
 @media (max-width: 700px) {
   .lobby-grid {
@@ -2128,6 +2483,12 @@ onBeforeUnmount(() => {
   }
 
   .sheet {
+    max-height: 84vh;
+    padding: 16px;
+    border-radius: 20px;
+  }
+
+  .comment-sheet {
     max-height: 84vh;
     padding: 16px;
     border-radius: 20px;

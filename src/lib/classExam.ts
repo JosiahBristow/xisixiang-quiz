@@ -56,6 +56,15 @@ export interface ClassExamResult {
   is_me: boolean
 }
 
+export interface ClassExamComment {
+  id: number
+  user_id: string
+  nickname: string
+  content: string
+  created_at: string
+  is_host: boolean
+}
+
 function requireClient() {
   if (!supabase) throw new Error('班级考试需要登录后使用')
   return supabase
@@ -64,7 +73,7 @@ function requireClient() {
 function messageOf(error: { message?: string } | null): string {
   const message = error?.message ?? ''
   if (/PGRST202|Could not find the function|schema cache|does not exist/i.test(message)) {
-    return '班级考试数据表尚未初始化，请先在 Supabase 执行 0013_class_exams.sql'
+    return '班级考试数据表尚未初始化，请先执行 0013 / 0014 迁移'
   }
   if (/jwt|auth|登录/i.test(message)) return '登录状态已失效，请重新登录'
   if (/考试|班级|成员|交卷|开始|结束/.test(message)) return message
@@ -151,6 +160,22 @@ export async function leaveClassExam(code: string): Promise<void> {
 
 export function fetchClassExamResults(code: string): Promise<ClassExamResult[]> {
   return callRpc<ClassExamResult[]>('class_exam_results', { p_code: normalizeCode(code) })
+}
+
+export function fetchClassExamComments(code: string): Promise<ClassExamComment[]> {
+  return callRpc<ClassExamComment[]>('class_exam_comments_get', {
+    p_code: normalizeCode(code),
+  })
+}
+
+export function createClassExamComment(
+  code: string,
+  content: string,
+): Promise<ClassExamComment> {
+  return callRpc<ClassExamComment>('class_exam_comment_create', {
+    p_code: normalizeCode(code),
+    p_content: content,
+  })
 }
 
 export function classExamMemberLabel(status: ClassExamMemberStatus): string {
