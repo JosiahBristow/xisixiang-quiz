@@ -3,6 +3,7 @@ import HomeView from './views/HomeView.vue'
 import QuizView from './views/QuizView.vue'
 import TestView from './views/TestView.vue'
 import MockExamView from './views/MockExamView.vue'
+import ClassExamView from './views/ClassExamView.vue'
 import PkView from './views/PkView.vue'
 import MeView from './views/MeView.vue'
 import BoardView from './views/BoardView.vue'
@@ -18,6 +19,7 @@ const router = createRouter({
     { path: '/quiz/:scope', name: 'quiz', component: QuizView, meta: { title: '刷题' } },
     { path: '/test', name: 'test', component: TestView, meta: { title: '随机测试' } },
     { path: '/exam', name: 'exam', component: MockExamView, meta: { title: '模拟考试' } },
+    { path: '/class-exam', name: 'class-exam', component: ClassExamView, meta: { title: '班级考试' } },
     { path: '/pk', name: 'pk', component: PkView, meta: { title: '联机对战' } },
     { path: '/me', name: 'me', component: MeView, meta: { title: '我的成就' } },
     { path: '/board', name: 'board', component: BoardView, meta: { title: '留言板' } },

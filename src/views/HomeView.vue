@@ -214,6 +214,17 @@ onMounted(focusPendingChapter)
         <span class="te-go">进入模考 →</span>
       </router-link>
 
+      <router-link to="/class-exam" class="test-entry card class-entry">
+        <div class="te-main">
+          <span class="te-mark serif class-mark">班</span>
+          <div class="te-copy">
+            <h2>班级考试</h2>
+            <p>创建班级码，统一限时开考，自动排名，一键导出成绩表。</p>
+          </div>
+        </div>
+        <span class="te-go">进入班级考试 →</span>
+      </router-link>
+
       <router-link to="/knowledge" class="test-entry card know-entry">
         <div class="te-main">
           <span class="te-mark serif know-mark">知</span>
@@ -705,6 +716,17 @@ h1 {
 
 .exam-mark {
   background: var(--accent-soft);
+  border-color: var(--accent-line);
+  color: var(--accent);
+}
+
+/* ---------- 班级考试入口 ---------- */
+.class-entry {
+  margin-top: 10px;
+}
+
+.class-mark {
+  background: color-mix(in srgb, var(--accent) 10%, var(--surface));
   border-color: var(--accent-line);
   color: var(--accent);
 }
@@ -1217,7 +1239,8 @@ h1 {
   }
 
   .know-entry .te-go,
-  .exam-entry .te-go {
+  .exam-entry .te-go,
+  .class-entry .te-go {
     align-self: flex-end;
   }
 }
