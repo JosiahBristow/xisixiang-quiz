@@ -782,6 +782,16 @@ onBeforeUnmount(() => {
         </div>
 
         <p v-if="error" class="error-line">{{ error }}</p>
+        <router-link to="/class-exam" class="class-exam-btn">
+          <span class="ceb-mark serif">班</span>
+          <span class="ceb-text">
+            <b>进入班级考试</b>
+            <small>统一限时 · 自动排名 · 一键导出成绩</small>
+          </span>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M5 12h14m0 0-6-6m6 6-6 6" />
+          </svg>
+        </router-link>
         <p class="lobby-note">对局中请勿切到后台或锁屏，否则可能被判掉线。</p>
       </template>
 
@@ -1161,6 +1171,61 @@ onBeforeUnmount(() => {
   font-size: 12.5px;
   color: var(--bad);
   text-align: center;
+}
+
+.class-exam-btn {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-top: 14px;
+  padding: 12px 16px;
+  border-radius: 13px;
+  border: 1px solid var(--accent-line);
+  background: var(--accent-soft);
+  transition: border-color 0.16s var(--ease), transform 0.16s var(--ease);
+}
+
+.class-exam-btn:hover {
+  border-color: var(--accent);
+  transform: translateY(-1px);
+}
+
+.ceb-mark {
+  display: grid;
+  place-items: center;
+  width: 38px;
+  height: 38px;
+  flex-shrink: 0;
+  border-radius: 11px;
+  background: var(--accent);
+  color: var(--accent-contrast);
+  font-size: 19px;
+  font-weight: 700;
+}
+
+.ceb-text {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  line-height: 1.4;
+}
+
+.ceb-text b {
+  font-size: 13.5px;
+  font-weight: 600;
+}
+
+.ceb-text small {
+  font-size: 11px;
+  color: var(--text-2);
+}
+
+.class-exam-btn svg {
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+  color: var(--accent);
 }
 
 .lobby-note {
