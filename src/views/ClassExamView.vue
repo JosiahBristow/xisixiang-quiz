@@ -18,6 +18,7 @@ import {
   classExamMemberLabel,
   createClassExam,
   createClassExamComment,
+  deleteClassExam,
   downloadClassExamCsv,
   fetchClassExamComments,
   fetchClassExamResults,
@@ -52,6 +53,7 @@ const index = ref(0)
 const sheetOpen = ref(false)
 const confirmSubmit = ref(false)
 const confirmFinish = ref(false)
+const confirmDelete = ref(false)
 const busy = ref(false)
 const error = ref('')
 const toast = ref('')
@@ -467,6 +469,26 @@ async function finishExam() {
   }
 }
 
+async function deleteExam() {
+  if (!room.value || !isHost.value || busy.value) return
+  if (room.value.status !== 'finished') {
+    error.value = '考试结束后才能删除数据'
+    return
+  }
+  confirmDelete.value = false
+  busy.value = true
+  error.value = ''
+  try {
+    await deleteClassExam(room.value.code)
+    await leaveExam()
+    showToast('考试数据已删除')
+  } catch (e) {
+    error.value = errText(e)
+  } finally {
+    busy.value = false
+  }
+}
+
 async function loadResults() {
   if (!room.value || resultsLoading.value) return
   resultsLoading.value = true
@@ -574,6 +596,7 @@ async function leaveExam() {
   restored.value = false
   error.value = ''
   confirmFinish.value = false
+  confirmDelete.value = false
   comments.value = []
   commentsOpen.value = false
   commentInput.value = ''
@@ -645,11 +668,12 @@ function onBeforeUnload() {
 
 function onKey(e: KeyboardEvent) {
   if (phase.value !== 'running') return
-  if (sheetOpen.value || confirmSubmit.value || confirmFinish.value || commentsOpen.value) {
+  if (sheetOpen.value || confirmSubmit.value || confirmFinish.value || confirmDelete.value || commentsOpen.value) {
     if (e.key === 'Escape') {
       sheetOpen.value = false
       confirmSubmit.value = false
       confirmFinish.value = false
+      confirmDelete.value = false
       commentsOpen.value = false
     }
     return
@@ -1008,6 +1032,13 @@ onBeforeUnmount(() => {
           <button v-if="isHost && phase === 'finished'" class="btn btn-primary" :disabled="resultsLoading" @click="exportCsv">
             导出成绩 CSV
           </button>
+          <button
+            v-if="isHost && phase === 'finished'"
+            class="btn danger-btn"
+            @click="confirmDelete = true"
+          >
+            删除考试数据
+          </button>
           <button class="btn btn-ghost" @click="openComments">
             查看评论{{ comments.length ? ` · ${comments.length}` : '' }}
           </button>
@@ -1131,6 +1162,24 @@ onBeforeUnmount(() => {
           <div class="confirm-actions">
             <button class="btn btn-ghost" @click="confirmFinish = false">取消</button>
             <button class="btn btn-primary" :disabled="busy" @click="finishExam">确认结束</button>
+          </div>
+        </div>
+      </div>
+    </transition>
+
+    <transition name="fade">
+      <div v-if="confirmDelete" class="sheet-mask" @click.self="confirmDelete = false">
+        <div class="confirm card">
+          <h3>删除本场考试数据？</h3>
+          <p>
+            成员名单、成绩排名、答题记录和主持人评论都会被永久删除，无法恢复。
+            建议先导出成绩 CSV；如果希望保留数据，直接取消即可。
+          </p>
+          <div class="confirm-actions">
+            <button class="btn btn-ghost" @click="confirmDelete = false">保留数据</button>
+            <button class="btn danger-btn" :disabled="busy" @click="deleteExam">
+              {{ busy ? '删除中…' : '确认删除' }}
+            </button>
           </div>
         </div>
       </div>
@@ -2226,6 +2275,17 @@ onBeforeUnmount(() => {
   justify-content: flex-end;
   gap: 10px;
   margin-top: 22px;
+}
+
+.danger-btn {
+  border: 1px solid var(--bad-line);
+  background: var(--bad-soft);
+  color: var(--bad);
+}
+
+.danger-btn:hover:not(:disabled) {
+  border-color: var(--bad);
+  background: color-mix(in srgb, var(--bad) 16%, var(--surface));
 }
 
 .class-toast {

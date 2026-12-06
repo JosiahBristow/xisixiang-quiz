@@ -8,7 +8,7 @@
 - **485 道题 / 18 个章节**（单选 249、多选 236），由根目录 Word 题库自动解析生成
 - **随机测试**：自选抽题数量，答题时答案全部隐藏，交卷后统一公布并逐题回顾
 - **模拟考试**：标准卷 20 单选 + 10 多选，单选 1 分、多选 2 分，分板块作答并显示总分
-- **班级考试**：创建临时班级码，成员统一限时开考，主持人可发评论提醒，自动排名并一键导出成绩 CSV
+- **班级考试**：创建临时班级码，成员统一限时开考，主持人可发评论提醒，自动排名并一键导出成绩 CSV，考后可选择删除本场数据
 - **联机对战**：房间码 / 快速匹配实时 PK，正确+速度计分，最后一题双倍，胜负计入 PK 榜
 - **积分与成就**：答对 +10、PK 获胜 +80、活跃日 +20；12 枚徽章、等级称号、连击提示
 - **自定义头像**：上传后自动居中裁剪压缩到 256×256，显示在导航、排行榜、PK 与个人中心
@@ -64,7 +64,8 @@ npm run preview
    [`supabase/migrations/0011_layouts.sql`](supabase/migrations/0011_layouts.sql)、
    [`supabase/migrations/0012_admin_points.sql`](supabase/migrations/0012_admin_points.sql)、
    [`supabase/migrations/0013_class_exams.sql`](supabase/migrations/0013_class_exams.sql)、
-   [`supabase/migrations/0014_class_exam_comments.sql`](supabase/migrations/0014_class_exam_comments.sql)
+   [`supabase/migrations/0014_class_exam_comments.sql`](supabase/migrations/0014_class_exam_comments.sql)、
+   [`supabase/migrations/0015_class_exam_delete.sql`](supabase/migrations/0015_class_exam_delete.sql)
    （脚本幂等，可重复执行）。0001 会创建：
    - `profiles`：昵称（注册时自动生成）
    - `attempts`：逐题作答记录（进度 / 错题本 / 排行榜的数据源）
@@ -101,6 +102,8 @@ npm run preview
    自动保存答案、交卷、结束、取消与成绩排名 RPC；成绩导出由前端生成 CSV。
 
    0014 增加班级考试主持人评论：`class_exam_comments` 表、发布与读取评论 RPC。
+
+   0015 增加班级考试数据删除 RPC：考试结束后主持人可删除本场考试、成绩与评论。
 3. 进入 **Authentication → URL Configuration**：
    - **Site URL** 填线上地址，例如 `https://你的用户名.github.io/仓库名/`
    - **Redirect URLs** 加入线上地址与本地开发地址（`http://localhost:5173/`、`http://127.0.0.1:5199/`）
@@ -181,6 +184,7 @@ git push -u origin main
 - 主持人可以提前结束考试；结束后展示个人得分、分板块得分与班级排名。
 - 主持人在等待和考试过程中可以发布评论 / 提醒，成员可实时查看；考试结束后评论关闭。
 - 主持人可一键导出成绩 CSV，包含排名、昵称、总分、单选/多选得分、答对题数、用时、交卷时间与状态。
+- 考试结束后主持人可选择保留数据，或删除本场考试数据（成员名单、成绩、答题记录和评论会一并删除，不可恢复）。
 - 班级考试成绩只保存在本场考试中，不计入日常练习进度、错题本与积分。
 
 ## 六、挖空自测
