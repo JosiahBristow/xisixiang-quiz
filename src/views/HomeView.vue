@@ -186,7 +186,7 @@ onMounted(focusPendingChapter)
         <div class="te-actions">
           <div class="te-counts" role="group" aria-label="抽题数量">
             <button
-              v-for="c in [10, 20, 30, 50, 0]"
+              v-for="c in [10, 20, 30, 40, 50, 0]"
               :key="c"
               :class="{ on: settings.testCount === c }"
               @click="settings.testCount = c"

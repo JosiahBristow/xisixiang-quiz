@@ -16,10 +16,13 @@ const router = useRouter()
 const SESSION_KEY = 'qz.test.session.v2'
 const letters = ['A', 'B', 'C', 'D', 'E', 'F']
 const RING_C = 2 * Math.PI * 68
-const choices = [10, 20, 30, 50, 0]
+const choices = [10, 20, 30, 40, 50, 0]
+const initialCount = settings.testCount ?? 20
 
 const phase = ref<Phase>('setup')
-const chosen = ref(settings.testCount || 20)
+const chosen = ref(initialCount)
+const customOpen = ref(!choices.includes(initialCount))
+const customInput = ref(customOpen.value ? String(initialCount) : '')
 const questions = ref<Question[]>([])
 const answers = reactive<Record<string, string[]>>({})
 const index = ref(0)
@@ -43,9 +46,17 @@ const testPool = computed(() =>
     : allQuestions,
 )
 
-const actualCount = computed(() =>
-  chosen.value === 0 ? testPool.value.length : Math.min(chosen.value, testPool.value.length),
-)
+const requestedCount = computed<number | null>(() => {
+  if (!customOpen.value) return chosen.value
+  const n = Math.floor(Number(customInput.value))
+  return Number.isFinite(n) && n >= 1 ? n : null
+})
+
+const actualCount = computed(() => {
+  const req = requestedCount.value
+  if (req === null) return 0
+  return req === 0 ? testPool.value.length : Math.min(req, testPool.value.length)
+})
 
 const answeredCount = computed(
   () => questions.value.filter((q) => (answers[q.id]?.length ?? 0) > 0).length,
@@ -140,7 +151,21 @@ function clearSession() {
   }
 }
 
+function chooseCount(c: number) {
+  chosen.value = c
+  customOpen.value = false
+}
+
+function openCustom() {
+  if (customOpen.value) return
+  customOpen.value = true
+  customInput.value = String(chosen.value > 0 ? chosen.value : 20)
+}
+
 function start() {
+  const req = requestedCount.value
+  if (req === null || !actualCount.value) return
+  chosen.value = req
   settings.testCount = chosen.value
   sessionShuffle = settings.shuffleOptions
   optionSeed = sessionShuffle ? randomSeed() : 0
@@ -198,6 +223,8 @@ function restore() {
     index.value = Math.min(Math.max(saved.index ?? 0, 0), list.length - 1)
     elapsed.value = Math.max(saved.elapsed ?? 0, 0)
     chosen.value = typeof saved.chosen === 'number' ? saved.chosen : chosen.value
+    customOpen.value = !choices.includes(chosen.value)
+    customInput.value = customOpen.value ? String(chosen.value) : ''
     phase.value = 'running'
     restored.value = true
     startTimer()
@@ -379,11 +406,30 @@ onBeforeUnmount(() => {
               v-for="c in choices"
               :key="c"
               class="chip-btn"
-              :class="{ on: chosen === c }"
-              @click="chosen = c"
+              :class="{ on: !customOpen && chosen === c }"
+              @click="chooseCount(c)"
             >
               {{ c === 0 ? '全部' : c + ' 题' }}
             </button>
+            <button class="chip-btn" :class="{ on: customOpen }" @click="openCustom">
+              自定义
+            </button>
+          </div>
+          <div v-if="customOpen" class="custom-row">
+            <input
+              v-model="customInput"
+              class="custom-input"
+              type="number"
+              min="1"
+              :max="testPool.length"
+              inputmode="numeric"
+              placeholder="输入题数"
+              @keydown.enter.prevent
+            />
+            <span class="custom-unit">题</span>
+            <span class="custom-hint">
+              {{ requestedCount === null ? '请输入至少 1 题' : `将抽 ${actualCount} 题` }}
+            </span>
           </div>
         </div>
 
@@ -755,6 +801,45 @@ onBeforeUnmount(() => {
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
+}
+
+.custom-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.custom-input {
+  width: 120px;
+  height: 38px;
+  padding: 0 12px;
+  border-radius: 10px;
+  border: 1px solid var(--line-strong);
+  background: var(--surface);
+  color: var(--text);
+  font-size: 13.5px;
+  font-weight: 600;
+  font-family: inherit;
+  transition: border-color 0.16s var(--ease);
+}
+
+.custom-input:focus {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
+.custom-unit {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-2);
+}
+
+.custom-hint {
+  font-size: 11.5px;
+  color: var(--muted);
 }
 
 .chip-btn {
