@@ -70,10 +70,16 @@ function requireClient() {
   return supabase
 }
 
-function messageOf(error: { message?: string } | null): string {
+function messageOf(error: { message?: string } | null, rpc?: string): string {
   const message = error?.message ?? ''
   if (/PGRST202|Could not find the function|schema cache|does not exist/i.test(message)) {
-    return '班级考试数据表尚未初始化，请先执行 0013–0015 迁移'
+    if (rpc?.includes('comment')) {
+      return '评论功能尚未初始化，请先在 Supabase 执行 0014_class_exam_comments.sql'
+    }
+    if (rpc === 'class_exam_delete') {
+      return '删除功能尚未初始化，请先在 Supabase 执行 0015_class_exam_delete.sql'
+    }
+    return '班级考试数据表尚未初始化，请先执行 0013_class_exams.sql'
   }
   if (/jwt|auth|登录/i.test(message)) return '登录状态已失效，请重新登录'
   if (/考试|班级|成员|交卷|开始|结束/.test(message)) return message
@@ -84,7 +90,7 @@ function messageOf(error: { message?: string } | null): string {
 async function callRpc<T>(name: string, args: Record<string, unknown>): Promise<T> {
   const client = requireClient()
   const { data, error } = await client.rpc(name, args)
-  if (error) throw new Error(messageOf(error))
+  if (error) throw new Error(messageOf(error, name))
   return data as T
 }
 
