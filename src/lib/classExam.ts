@@ -65,6 +65,17 @@ export interface ClassExamComment {
   is_host: boolean
 }
 
+export interface ClassExamRecent {
+  code: string
+  title: string
+  host_id: string
+  role: 'host' | 'member'
+  status: ClassExamStatus
+  member_status: ClassExamMemberStatus
+  created_at: string
+  ends_at: string | null
+}
+
 function requireClient() {
   if (!supabase) throw new Error('班级考试需要登录后使用')
   return supabase
@@ -186,6 +197,10 @@ export function createClassExamComment(
 
 export async function deleteClassExam(code: string): Promise<void> {
   await callRpc<null>('class_exam_delete', { p_code: normalizeCode(code) })
+}
+
+export function fetchRecentClassExams(limit = 8): Promise<ClassExamRecent[]> {
+  return callRpc<ClassExamRecent[]>('class_exam_my_recent', { p_limit: limit })
 }
 
 export function classExamMemberLabel(status: ClassExamMemberStatus): string {

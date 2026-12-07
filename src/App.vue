@@ -7,7 +7,7 @@ import AchievementToast from './components/AchievementToast.vue'
 import BottomNav from './components/BottomNav.vue'
 import SideNav from './components/SideNav.vue'
 import { auth, initAuth } from './stores/auth'
-import { settings } from './stores/settings'
+import { settings, startSettingsSync } from './stores/settings'
 import { ui } from './stores/ui'
 import { startAutoSync } from './lib/sync'
 
@@ -24,6 +24,7 @@ watch(
 onMounted(async () => {
   await initAuth()
   startAutoSync()
+  startSettingsSync()
 })
 </script>
 

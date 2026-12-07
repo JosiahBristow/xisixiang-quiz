@@ -1,8 +1,11 @@
 import { reactive, ref, watch } from 'vue'
 import type { LayoutId, QuizMode, Settings, ThemeId } from '../types'
 import { readJSON, writeJSON } from '../lib/storage'
+import { supabase } from '../lib/supabase'
+import { auth } from './auth'
 
 const KEY = 'qz.settings.v1'
+const UPDATED_KEY = 'qz.settings.updated.v1'
 
 export const settings = reactive<Settings>({
   theme: 'auto',
@@ -13,6 +16,12 @@ export const settings = reactive<Settings>({
   testCount: 20,
   layout: 'default',
 })
+
+let localUpdatedAt = readJSON<number>(UPDATED_KEY, 0)
+let applyingRemote = false
+let syncing = false
+let pushTimeout: ReturnType<typeof setTimeout> | null = null
+let started = false
 
 const media = typeof window !== 'undefined' ? window.matchMedia('(prefers-color-scheme: dark)') : null
 
@@ -41,12 +50,24 @@ function applyLayout(): void {
   }
 }
 
-let inited = false
+function settingsPayload(): Settings {
+  return {
+    theme: settings.theme,
+    mode: settings.mode,
+    shuffle: settings.shuffle,
+    shuffleOptions: settings.shuffleOptions,
+    skipCorrect: settings.skipCorrect,
+    testCount: settings.testCount,
+    layout: settings.layout,
+  }
+}
 
-export function initSettings(): void {
-  if (inited) return
-  inited = true
-  const saved = readJSON<Partial<Settings>>(KEY, {})
+function persistLocal(): void {
+  writeJSON(KEY, settingsPayload())
+  writeJSON(UPDATED_KEY, localUpdatedAt)
+}
+
+function applyStoredSettings(saved: Partial<Settings>): void {
   if (saved.theme) settings.theme = saved.theme
   if (saved.mode) settings.mode = saved.mode
   if (typeof saved.shuffle === 'boolean') settings.shuffle = saved.shuffle
@@ -56,6 +77,101 @@ export function initSettings(): void {
   if (saved.layout && ['default', 'bilibili', 'douyin'].includes(saved.layout)) {
     settings.layout = saved.layout
   }
+}
+
+function scheduleSettingsPush(delay = 1200): void {
+  if (!supabase || !auth.user) return
+  if (pushTimeout) clearTimeout(pushTimeout)
+  pushTimeout = setTimeout(() => {
+    pushTimeout = null
+    void pushSettings()
+  }, delay)
+}
+
+async function pushSettings(): Promise<void> {
+  if (!supabase || !auth.user || applyingRemote) return
+  if (!localUpdatedAt) {
+    localUpdatedAt = Date.now()
+    writeJSON(UPDATED_KEY, localUpdatedAt)
+  }
+  await supabase.from('user_settings').upsert(
+    {
+      user_id: auth.user.id,
+      settings: settingsPayload(),
+      updated_at: new Date(localUpdatedAt).toISOString(),
+    },
+    { onConflict: 'user_id' },
+  )
+}
+
+async function syncSettings(): Promise<void> {
+  if (!supabase || !auth.user || syncing || applyingRemote) return
+  syncing = true
+  try {
+    const { data, error } = await supabase
+      .from('user_settings')
+      .select('settings,updated_at')
+      .eq('user_id', auth.user.id)
+      .maybeSingle()
+    if (error) return
+
+    if (!data) {
+      await pushSettings()
+      return
+    }
+
+    const remote = data as { settings?: Partial<Settings>; updated_at?: string }
+    const remoteAt = Date.parse(remote.updated_at ?? '') || 0
+    if (remoteAt > localUpdatedAt) {
+      applyingRemote = true
+      applyStoredSettings(remote.settings ?? {})
+      localUpdatedAt = remoteAt
+      persistLocal()
+      applyTheme()
+      applyLayout()
+      applyingRemote = false
+    } else if (localUpdatedAt > remoteAt) {
+      await pushSettings()
+    }
+  } catch {
+    /* 网络异常时继续使用本地设置 */
+  } finally {
+    syncing = false
+  }
+}
+
+export function startSettingsSync(): void {
+  if (started) return
+  started = true
+  watch(
+    () => auth.user?.id,
+    (id) => {
+      if (id) void syncSettings()
+    },
+    { immediate: true },
+  )
+  window.addEventListener('online', () => {
+    if (auth.user) void syncSettings()
+  })
+  window.addEventListener('focus', () => {
+    if (auth.user) void syncSettings()
+  })
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible' && auth.user) void syncSettings()
+    else if (document.visibilityState === 'hidden') void pushSettings()
+  })
+  setInterval(() => {
+    if (auth.user && document.visibilityState === 'visible') void syncSettings()
+  }, 60000)
+}
+
+let inited = false
+
+export function initSettings(): void {
+  if (inited) return
+  inited = true
+  const saved = readJSON<Partial<Settings>>(KEY, {})
+  applyStoredSettings(saved)
 
   applyTheme()
   applyLayout()
@@ -66,19 +182,14 @@ export function initSettings(): void {
   watch(
     settings,
     () => {
-      writeJSON(KEY, {
-        theme: settings.theme,
-        mode: settings.mode,
-        shuffle: settings.shuffle,
-        shuffleOptions: settings.shuffleOptions,
-        skipCorrect: settings.skipCorrect,
-        testCount: settings.testCount,
-        layout: settings.layout,
-      })
       applyTheme()
       applyLayout()
+      if (applyingRemote) return
+      localUpdatedAt = Date.now()
+      persistLocal()
+      scheduleSettingsPush()
     },
-    { deep: true },
+    { deep: true, flush: 'sync' },
   )
 }
 

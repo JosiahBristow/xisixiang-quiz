@@ -9,6 +9,7 @@
 - **随机测试**：自选抽题数量，答题时答案全部隐藏，交卷后统一公布并逐题回顾
 - **模拟考试**：标准卷 20 单选 + 10 多选，单选 1 分、多选 2 分，分板块作答并显示总分
 - **班级考试**：创建临时班级码，成员统一限时开考，主持人可发评论提醒，自动排名并一键导出成绩 CSV，考后可选择删除本场数据
+- **多设备同步**：同一账号登录后，作答进度、错题本、收藏夹、设置和班级考试状态自动同步
 - **联机对战**：房间码 / 快速匹配实时 PK，正确+速度计分，最后一题双倍，胜负计入 PK 榜
 - **积分与成就**：答对 +10、PK 获胜 +80、活跃日 +20；12 枚徽章、等级称号、连击提示
 - **自定义头像**：上传后自动居中裁剪压缩到 256×256，显示在导航、排行榜、PK 与个人中心
@@ -65,7 +66,8 @@ npm run preview
    [`supabase/migrations/0012_admin_points.sql`](supabase/migrations/0012_admin_points.sql)、
    [`supabase/migrations/0013_class_exams.sql`](supabase/migrations/0013_class_exams.sql)、
    [`supabase/migrations/0014_class_exam_comments.sql`](supabase/migrations/0014_class_exam_comments.sql)、
-   [`supabase/migrations/0015_class_exam_delete.sql`](supabase/migrations/0015_class_exam_delete.sql)
+   [`supabase/migrations/0015_class_exam_delete.sql`](supabase/migrations/0015_class_exam_delete.sql)、
+   [`supabase/migrations/0016_account_sync.sql`](supabase/migrations/0016_account_sync.sql)
    （脚本幂等，可重复执行）。0001 会创建：
    - `profiles`：昵称（注册时自动生成）
    - `attempts`：逐题作答记录（进度 / 错题本 / 排行榜的数据源）
@@ -104,6 +106,9 @@ npm run preview
    0014 增加班级考试主持人评论：`class_exam_comments` 表、发布与读取评论 RPC。
 
    0015 增加班级考试数据删除 RPC：考试结束后主持人可删除本场考试、成绩与评论。
+
+   0016 增加账号多设备同步：收藏夹增加删除墓碑与更新时间、`user_settings` 设置表、
+   最近班级考试查询 RPC。
 3. 进入 **Authentication → URL Configuration**：
    - **Site URL** 填线上地址，例如 `https://你的用户名.github.io/仓库名/`
    - **Redirect URLs** 加入线上地址与本地开发地址（`http://localhost:5173/`、`http://127.0.0.1:5199/`）
@@ -273,7 +278,16 @@ git push -u origin main
 
 ---
 
-## 十三、项目结构
+## 十三、多设备同步
+
+- 同一账号在不同设备登录后，会同步作答记录、错题本、积分、收藏夹与界面设置。
+- 作答记录按用户独立水位线拉取，并每 60 秒、切回页面或重新联网时自动同步。
+- 收藏夹使用「删除墓碑」双向同步：新增、取消收藏和清空操作都能同步到其他设备。
+- 主题、布局、答题模式、跳过已答对、选项乱序与抽题数量保存在 `user_settings`，按更新时间取较新的一份。
+- 班级考试数据本身保存在服务端；首页「我的班级考试」会列出该账号最近 7 天参加或创建的考试，可在另一台设备直接进入。
+- 切换账号时各账号的同步水位线和数据互不干扰。
+
+## 十四、项目结构
 
 ```
 习思想题库更新版/          Word 题库（数据源，构建时解析）

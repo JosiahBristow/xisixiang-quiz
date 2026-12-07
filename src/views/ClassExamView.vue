@@ -22,6 +22,7 @@ import {
   downloadClassExamCsv,
   fetchClassExamComments,
   fetchClassExamResults,
+  fetchRecentClassExams,
   finishClassExam,
   getClassExam,
   joinClassExam,
@@ -31,6 +32,7 @@ import {
   startClassExam,
   submitClassExam,
   type ClassExamComment,
+  type ClassExamRecent,
   type ClassExamResult,
   type ClassExamRoom,
 } from '../lib/classExam'
@@ -62,6 +64,8 @@ const durationMinutes = ref(30)
 const codeInput = ref('')
 const results = ref<ClassExamResult[]>([])
 const resultsLoading = ref(false)
+const recentExams = ref<ClassExamRecent[]>([])
+const recentLoading = ref(false)
 const comments = ref<ClassExamComment[]>([])
 const commentsOpen = ref(false)
 const commentsLoading = ref(false)
@@ -381,6 +385,33 @@ async function restoreSaved() {
   }
 }
 
+async function loadRecentExams() {
+  if (!hasSupabase || !auth.user || recentLoading.value) return
+  recentLoading.value = true
+  try {
+    const list = await fetchRecentClassExams()
+    recentExams.value = list.filter((item) => item.status !== 'cancelled')
+  } catch {
+    /* 0016 迁移未执行时不影响创建和加入考试 */
+  } finally {
+    recentLoading.value = false
+  }
+}
+
+async function openRecentExam(code: string) {
+  codeInput.value = code
+  await joinExam()
+}
+
+function recentStatusLabel(item: ClassExamRecent): string {
+  if (item.status === 'waiting') return '等待开始'
+  if (item.status === 'running') {
+    if (item.member_status === 'submitted') return '已交卷'
+    return '进行中'
+  }
+  return '已结束'
+}
+
 async function startExam() {
   if (!room.value || !isHost.value || busy.value) return
   busy.value = true
@@ -603,6 +634,7 @@ async function leaveExam() {
   commentError.value = ''
   lastCommentId = 0
   phase.value = 'lobby'
+  void loadRecentExams()
   if (route.query.code) void router.replace({ name: 'class-exam' })
 }
 
@@ -702,7 +734,10 @@ function onKey(e: KeyboardEvent) {
 watch(
   () => [auth.ready, auth.user?.id] as const,
   ([ready, id]) => {
-    if (ready && id && phase.value === 'lobby' && !room.value) void restoreSaved()
+    if (ready && id) {
+      void loadRecentExams()
+      if (phase.value === 'lobby' && !room.value) void restoreSaved()
+    }
   },
 )
 
@@ -710,7 +745,10 @@ onMounted(() => {
   const queryCode = route.query.code
   if (typeof queryCode === 'string') codeInput.value = normalizeCode(queryCode)
   startClock()
-  if (auth.ready && auth.user) void restoreSaved()
+  if (auth.ready && auth.user) {
+    void restoreSaved()
+    void loadRecentExams()
+  }
   window.addEventListener('keydown', onKey)
   window.addEventListener('beforeunload', onBeforeUnload)
   document.addEventListener('visibilitychange', onVisibility)
@@ -811,6 +849,33 @@ onBeforeUnmount(() => {
           </button>
         </section>
       </div>
+
+      <section v-if="recentExams.length" class="recent-exams card">
+        <header class="recent-head">
+          <div>
+            <h2>我的班级考试</h2>
+            <p>同一账号在其他设备创建或参加的考试，可直接继续</p>
+          </div>
+          <button class="btn btn-ghost btn-sm" :disabled="recentLoading" @click="loadRecentExams">
+            刷新
+          </button>
+        </header>
+        <div class="recent-list">
+          <button
+            v-for="item in recentExams"
+            :key="item.code"
+            class="recent-item"
+            @click="openRecentExam(item.code)"
+          >
+            <span class="recent-main">
+              <b>{{ item.title }}</b>
+              <small>{{ item.code }} · {{ item.role === 'host' ? '主持人' : '成员' }}</small>
+            </span>
+            <span class="recent-tag" :class="item.status">{{ recentStatusLabel(item) }}</span>
+            <span class="recent-go">进入 →</span>
+          </button>
+        </div>
+      </section>
 
       <p v-if="error" class="error-text">{{ error }}</p>
     </div>
@@ -1371,6 +1436,101 @@ onBeforeUnmount(() => {
 
 .panel .btn-block + .btn-block {
   margin-top: 9px;
+}
+
+.recent-exams {
+  margin-top: 16px;
+  padding: 18px 20px 14px;
+}
+
+.recent-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.recent-head h2 {
+  font-size: 16px;
+  font-weight: 700;
+}
+
+.recent-head p {
+  margin-top: 3px;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.recent-list {
+  margin-top: 12px;
+  border-top: 1px solid var(--line);
+}
+
+.recent-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 11px 2px;
+  border-bottom: 1px solid var(--line);
+  text-align: left;
+}
+
+.recent-item:last-child {
+  border-bottom: 0;
+}
+
+.recent-item:hover .recent-go {
+  color: var(--accent);
+}
+
+.recent-main {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  line-height: 1.4;
+}
+
+.recent-main b {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.recent-main small {
+  font-size: 10.5px;
+  color: var(--muted);
+}
+
+.recent-tag {
+  flex-shrink: 0;
+  padding: 2px 7px;
+  border-radius: 5px;
+  font-size: 9.5px;
+  font-weight: 600;
+  background: var(--surface-2);
+  color: var(--muted);
+}
+
+.recent-tag.running {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.recent-tag.waiting {
+  background: color-mix(in srgb, var(--gold) 14%, var(--surface));
+  color: var(--gold);
+}
+
+.recent-go {
+  flex-shrink: 0;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--muted);
+  transition: color 0.15s;
 }
 
 .code-input {

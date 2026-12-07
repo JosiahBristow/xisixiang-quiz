@@ -4,7 +4,7 @@ import { supabase } from './supabase'
 import { auth } from '../stores/auth'
 import { markAttemptsSynced, mergeRemoteAttempts, pendingAttempts } from '../stores/progress'
 
-const WATERMARK_KEY = 'qz.sync.watermark.v1'
+const WATERMARK_PREFIX = 'qz.sync.watermark.v2.'
 
 export const sync = reactive({
   status: 'idle' as 'idle' | 'ok' | 'syncing' | 'error',
@@ -13,6 +13,7 @@ export const sync = reactive({
 
 let timer: ReturnType<typeof setTimeout> | null = null
 let running = false
+let pulling = false
 let started = false
 
 interface RemoteAttempt {
@@ -67,25 +68,48 @@ export async function pushPending(): Promise<void> {
 }
 
 export async function pullRemote(): Promise<void> {
-  if (!supabase || !auth.user) return
+  if (!supabase || !auth.user || pulling) return
+  const uid = auth.user.id
+  const watermarkKey = `${WATERMARK_PREFIX}${uid}`
   // 水位线取查询开始时间，防止查询过程中新增的记录被漏掉
   const startedAt = new Date().toISOString()
-  const since = localStorage.getItem(WATERMARK_KEY) ?? '1970-01-01T00:00:00.000Z'
-  const { data, error } = await supabase
-    .from('attempts')
-    .select('id,question_id,chapter,correct,attempted_at')
-    .gt('attempted_at', since)
-    .order('attempted_at', { ascending: true })
-    .limit(20000)
-  if (error) {
+  const savedSince = localStorage.getItem(watermarkKey) ?? '1970-01-01T00:00:00.000Z'
+  const savedTime = Date.parse(savedSince)
+  // 留 1 分钟重叠窗口，容忍设备间轻微时钟误差，重复记录按 uuid 去重
+  const since =
+    Number.isFinite(savedTime) && savedTime > 0
+      ? new Date(savedTime - 60_000).toISOString()
+      : '1970-01-01T00:00:00.000Z'
+
+  pulling = true
+  sync.status = 'syncing'
+  try {
+    let cursor = since
+    while (true) {
+      const { data, error } = await supabase
+        .from('attempts')
+        .select('id,question_id,chapter,correct,attempted_at')
+        .eq('user_id', uid)
+        .gt('attempted_at', cursor)
+        .order('attempted_at', { ascending: true })
+        .limit(1000)
+      if (error) {
+        sync.status = 'error'
+        return
+      }
+      if (!data?.length) break
+      mergeRemoteAttempts((data as RemoteAttempt[]).map(toAttempt))
+      cursor = (data[data.length - 1] as RemoteAttempt).attempted_at
+      if (data.length < 1000) break
+    }
+    localStorage.setItem(watermarkKey, startedAt)
+    sync.lastAt = startedAt
+    if (sync.status === 'syncing') sync.status = 'ok'
+  } catch {
     sync.status = 'error'
-    return
+  } finally {
+    pulling = false
   }
-  if (data?.length) {
-    mergeRemoteAttempts((data as RemoteAttempt[]).map(toAttempt))
-  }
-  localStorage.setItem(WATERMARK_KEY, startedAt)
-  sync.lastAt = startedAt
 }
 
 export async function fullSync(): Promise<void> {
@@ -113,12 +137,16 @@ export function startAutoSync(): void {
   window.addEventListener('qz:auth-changed', () => {
     if (auth.user) void fullSync()
   })
-  window.addEventListener('online', () => void pushPending())
+  window.addEventListener('online', () => void fullSync())
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'hidden') void pushPending()
+    else if (auth.user) void fullSync()
+  })
+  window.addEventListener('focus', () => {
+    if (auth.user) void fullSync()
   })
   setInterval(() => {
-    if (auth.user && pendingAttempts().length) void pushPending()
+    if (auth.user && document.visibilityState === 'visible') void fullSync()
   }, 60000)
 
   if (auth.user) void fullSync()
