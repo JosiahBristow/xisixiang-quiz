@@ -54,6 +54,40 @@ export function endRecovery(): void {
   }
 }
 
+/** 读取 URL 上的 Supabase 回调参数（hash 路由下 token 或 error 都在 hash 里） */
+function readCallbackParams(): Record<string, string> {
+  const params: Record<string, string> = {}
+  if (typeof window === 'undefined') return params
+  const collect = (raw: string) => {
+    const text = raw.replace(/^[#?]/, '').replace(/^\//, '')
+    if (!text.includes('=')) return
+    try {
+      new URLSearchParams(text).forEach((value, key) => {
+        params[key] = value
+      })
+    } catch {
+      /* ignore */
+    }
+  }
+  collect(window.location.search)
+  collect(window.location.hash)
+  return params
+}
+
+/**
+ * 判断当前 URL 是否来自密码重置邮件。
+ * 有效链接带 type=recovery；失效/过期的链接只带 error / error_code。
+ */
+function isRecoveryCallback(params: Record<string, string>): boolean {
+  if (params.type === 'recovery') return true
+  if (params.error_code === 'otp_expired') return true
+  return /recovery|reset password/i.test(params.error_description ?? '')
+}
+
+// Supabase 初始化时会先发一次 PASSWORD_RECOVERY 事件，可能早于监听器注册，
+// 所以在模块加载阶段（此时 token 还在地址栏里）就先标记恢复模式。
+if (isRecoveryCallback(readCallbackParams())) beginRecovery()
+
 async function ensureProfile(
   user: User,
 ): Promise<{ nickname: string; avatarUrl: string; equippedBadge: string }> {
@@ -82,7 +116,11 @@ async function ensureProfile(
   return { nickname: base, avatarUrl: '', equippedBadge: '' }
 }
 
+let applyToken = 0
+
 async function applyUser(user: User | null): Promise<void> {
+  // INITIAL_SESSION 与 PASSWORD_RECOVERY 可能并发触发，只让最后一次生效
+  const token = ++applyToken
   auth.user = user
   if (!user) {
     auth.nickname = ''
@@ -92,6 +130,7 @@ async function applyUser(user: User | null): Promise<void> {
     // 先用邮箱前缀占位，避免头像区域短暂空白；随后以云端的昵称为准
     auth.nickname = (user.email ?? '').split('@')[0] || '同学'
     const profile = await ensureProfile(user)
+    if (token !== applyToken) return
     auth.nickname = profile.nickname
     auth.avatarUrl = profile.avatarUrl
     auth.equippedBadge = profile.equippedBadge
@@ -113,13 +152,14 @@ export async function initAuth(): Promise<void> {
   } catch {
     /* ignore */
   }
-  const { data } = await supabase.auth.getSession()
-  await applyUser(data.session?.user ?? null)
-  auth.ready = true
+  // 先注册监听，避免错过初始化阶段（从重置链接回来时）发出的 PASSWORD_RECOVERY
   supabase.auth.onAuthStateChange((event, session) => {
     if (event === 'PASSWORD_RECOVERY') beginRecovery()
     void applyUser(session?.user ?? null)
   })
+  const { data } = await supabase.auth.getSession()
+  await applyUser(data.session?.user ?? null)
+  auth.ready = true
 }
 
 function translateResetRequestError(message: string): string {

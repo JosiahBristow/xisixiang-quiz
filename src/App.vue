@@ -13,12 +13,13 @@ import { startAutoSync } from './lib/sync'
 
 const route = useRoute()
 
-// 密码重置链接回来时自动打开设置新密码弹窗
+// 密码重置链接回来时自动打开设置新密码弹窗（URL 标记可能在组件创建前就已置位）
 watch(
   () => auth.recovery,
   (v) => {
     if (v) ui.authOpen = true
   },
+  { immediate: true },
 )
 
 onMounted(async () => {
