@@ -13,6 +13,7 @@ export const settings = reactive<Settings>({
   shuffle: true,
   shuffleOptions: false,
   skipCorrect: true,
+  focusGuard: true,
   testCount: 20,
   layout: 'default',
 })
@@ -57,6 +58,7 @@ function settingsPayload(): Settings {
     shuffle: settings.shuffle,
     shuffleOptions: settings.shuffleOptions,
     skipCorrect: settings.skipCorrect,
+    focusGuard: settings.focusGuard,
     testCount: settings.testCount,
     layout: settings.layout,
   }
@@ -73,6 +75,7 @@ function applyStoredSettings(saved: Partial<Settings>): void {
   if (typeof saved.shuffle === 'boolean') settings.shuffle = saved.shuffle
   if (typeof saved.shuffleOptions === 'boolean') settings.shuffleOptions = saved.shuffleOptions
   if (typeof saved.skipCorrect === 'boolean') settings.skipCorrect = saved.skipCorrect
+  if (typeof saved.focusGuard === 'boolean') settings.focusGuard = saved.focusGuard
   if (typeof saved.testCount === 'number') settings.testCount = saved.testCount
   if (saved.layout && ['default', 'bilibili', 'douyin'].includes(saved.layout)) {
     settings.layout = saved.layout

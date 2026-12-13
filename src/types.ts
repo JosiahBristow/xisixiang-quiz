@@ -47,6 +47,8 @@ export interface Settings {
   shuffle: boolean
   shuffleOptions: boolean
   skipCorrect: boolean
+  /** 随机测试期间禁止切屏 */
+  focusGuard: boolean
   testCount: number
   layout: LayoutId
 }
