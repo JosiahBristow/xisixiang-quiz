@@ -1,21 +1,58 @@
-import { computed, reactive } from 'vue'
+import { computed, reactive, watch } from 'vue'
 import type { Attempt, ChapterStat, Question } from '../types'
 import { bank, chapterOfQuestion, questionChapterId } from '../lib/bank'
-import { readJSON, uid, writeJSON } from '../lib/storage'
+import { readJSON, removeKey, uid, writeJSON } from '../lib/storage'
+import { auth } from './auth'
 
+/** 未登录访客使用 qz.attempts.v1，登录账号使用 qz.attempts.v1.<uid> */
 const KEY = 'qz.attempts.v1'
 
-function load(): Attempt[] {
-  const raw = readJSON<Attempt[]>(KEY, [])
+function accountKey(userId: string): string {
+  return `${KEY}.${userId}`
+}
+
+function load(key: string): Attempt[] {
+  const raw = readJSON<Attempt[]>(key, [])
   if (!Array.isArray(raw)) return []
   return raw.filter((a) => a && typeof a.id === 'string' && typeof a.questionId === 'string')
 }
 
-export const attempts = reactive<Attempt[]>(load())
+let ownerId: string | null = null
+
+export const attempts = reactive<Attempt[]>(load(KEY))
 
 function persist(): void {
-  writeJSON(KEY, attempts)
+  writeJSON(ownerId ? accountKey(ownerId) : KEY, attempts)
 }
+
+/** 登录时把访客记录并入账号；退出时切回访客记录，避免账号间串数据 */
+function switchAccount(nextId: string | null): void {
+  if (nextId === ownerId) return
+  const previousOwner = ownerId
+  let next = nextId ? load(accountKey(nextId)) : load(KEY)
+
+  if (nextId && previousOwner === null && attempts.length) {
+    const known = new Set(next.map((a) => a.id))
+    let merged = false
+    for (const a of attempts) {
+      if (known.has(a.id)) continue
+      known.add(a.id)
+      next.push({ ...a })
+      merged = true
+    }
+    if (merged) writeJSON(accountKey(nextId), next)
+    removeKey(KEY)
+  }
+
+  attempts.splice(0, attempts.length, ...next)
+  ownerId = nextId
+}
+
+watch(
+  () => auth.user?.id ?? null,
+  (id) => switchAccount(id),
+  { immediate: true, flush: 'sync' },
+)
 
 export function recordAttempt(question: Question, correct: boolean): void {
   attempts.push({

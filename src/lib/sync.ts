@@ -5,16 +5,16 @@ import { auth } from '../stores/auth'
 import { markAttemptsSynced, mergeRemoteAttempts, pendingAttempts } from '../stores/progress'
 
 const WATERMARK_PREFIX = 'qz.sync.watermark.v2.'
+const PULL_PAGE_SIZE = 1000
+const PUSH_BATCH_SIZE = 200
+const RETRY_BASE = 15_000
+const RETRY_MAX = 60_000
+const DEFAULT_SINCE = '1970-01-01T00:00:00.000Z'
 
 export const sync = reactive({
   status: 'idle' as 'idle' | 'ok' | 'syncing' | 'error',
   lastAt: '',
 })
-
-let timer: ReturnType<typeof setTimeout> | null = null
-let running = false
-let pulling = false
-let started = false
 
 interface RemoteAttempt {
   id: string
@@ -22,6 +22,19 @@ interface RemoteAttempt {
   chapter: string
   correct: boolean
   attempted_at: string
+}
+
+type SyncJob = 'push' | 'full'
+
+let debounceTimer: ReturnType<typeof setTimeout> | null = null
+let retryTimer: ReturnType<typeof setTimeout> | null = null
+let retryDelay = 0
+let activeRun: Promise<void> | null = null
+let queuedJob: SyncJob | null = null
+let started = false
+
+function currentUserId(): string | null {
+  return supabase && auth.user ? auth.user.id : null
 }
 
 function toAttempt(row: RemoteAttempt): Attempt {
@@ -36,96 +49,184 @@ function toAttempt(row: RemoteAttempt): Attempt {
   }
 }
 
-export async function pushPending(): Promise<void> {
-  if (!supabase || !auth.user || running) return
-  const pending = pendingAttempts()
-  if (!pending.length) return
-  running = true
-  sync.status = 'syncing'
-  try {
-    const rows = pending.map((a) => ({
-      id: a.id,
-      user_id: auth.user!.id,
-      question_id: a.questionId,
-      chapter: a.chapter,
-      correct: a.correct,
-      attempted_at: a.at,
-    }))
-    for (let i = 0; i < rows.length; i += 200) {
-      const { error } = await supabase
-        .from('attempts')
-        .upsert(rows.slice(i, i + 200), { onConflict: 'id', ignoreDuplicates: true })
-      if (error) throw error
-    }
-    markAttemptsSynced(pending.map((a) => a.id))
-    sync.status = 'ok'
-    sync.lastAt = new Date().toISOString()
-  } catch {
-    sync.status = 'error'
-  } finally {
-    running = false
-  }
-}
-
-export async function pullRemote(): Promise<void> {
-  if (!supabase || !auth.user || pulling) return
-  const uid = auth.user.id
+async function pullAttempts(uid: string): Promise<boolean> {
   const watermarkKey = `${WATERMARK_PREFIX}${uid}`
   // 水位线取查询开始时间，防止查询过程中新增的记录被漏掉
   const startedAt = new Date().toISOString()
-  const savedSince = localStorage.getItem(watermarkKey) ?? '1970-01-01T00:00:00.000Z'
+  let savedSince = DEFAULT_SINCE
+  try {
+    savedSince = localStorage.getItem(watermarkKey) ?? DEFAULT_SINCE
+  } catch {
+    /* 隐私模式等场景按首次同步处理 */
+  }
   const savedTime = Date.parse(savedSince)
   // 留 1 分钟重叠窗口，容忍设备间轻微时钟误差，重复记录按 uuid 去重
   const since =
     Number.isFinite(savedTime) && savedTime > 0
       ? new Date(savedTime - 60_000).toISOString()
-      : '1970-01-01T00:00:00.000Z'
+      : DEFAULT_SINCE
 
-  pulling = true
-  sync.status = 'syncing'
   try {
     let cursor = since
+    const fetched: RemoteAttempt[] = []
     while (true) {
-      const { data, error } = await supabase
+      const { data, error } = await supabase!
         .from('attempts')
         .select('id,question_id,chapter,correct,attempted_at')
         .eq('user_id', uid)
         .gt('attempted_at', cursor)
         .order('attempted_at', { ascending: true })
-        .limit(1000)
-      if (error) {
-        sync.status = 'error'
-        return
-      }
-      if (!data?.length) break
-      mergeRemoteAttempts((data as RemoteAttempt[]).map(toAttempt))
-      cursor = (data[data.length - 1] as RemoteAttempt).attempted_at
-      if (data.length < 1000) break
+        .order('id', { ascending: true })
+        .limit(PULL_PAGE_SIZE)
+      if (error) return false
+      const rows = (data ?? []) as RemoteAttempt[]
+      if (!rows.length) break
+      fetched.push(...rows)
+      cursor = rows[rows.length - 1].attempted_at
+      if (rows.length < PULL_PAGE_SIZE) break
     }
-    localStorage.setItem(watermarkKey, startedAt)
-    sync.lastAt = startedAt
-    if (sync.status === 'syncing') sync.status = 'ok'
+
+    // 请求期间切换账号或退出登录时丢弃本次结果与水位线
+    if (currentUserId() !== uid) return false
+
+    // 合并成一批写入，避免分页时反复触发响应式更新与本地序列化
+    if (fetched.length) mergeRemoteAttempts(fetched.map(toAttempt))
+    try {
+      localStorage.setItem(watermarkKey, startedAt)
+    } catch {
+      /* ignore */
+    }
+    return true
   } catch {
-    sync.status = 'error'
-  } finally {
-    pulling = false
+    return false
   }
 }
 
-export async function fullSync(): Promise<void> {
-  if (!supabase || !auth.user) return
-  sync.status = 'syncing'
-  await pullRemote()
-  await pushPending()
-  if (sync.status === 'syncing') sync.status = 'ok'
+async function pushAttempts(uid: string): Promise<boolean> {
+  const pending = pendingAttempts()
+  if (!pending.length) return true
+  const rows = pending.map((a) => ({
+    id: a.id,
+    user_id: uid,
+    question_id: a.questionId,
+    chapter: a.chapter,
+    correct: a.correct,
+    attempted_at: a.at,
+  }))
+
+  for (let i = 0; i < rows.length; i += PUSH_BATCH_SIZE) {
+    const batch = rows.slice(i, i + PUSH_BATCH_SIZE)
+    const { error } = await supabase!
+      .from('attempts')
+      .upsert(batch, { onConflict: 'id', ignoreDuplicates: true })
+    if (error) return false
+    // 请求期间切换账号时不标记本账号的同步状态，下次登录会重新上传（重复记录会被忽略）
+    if (currentUserId() !== uid) return false
+    markAttemptsSynced(batch.map((row) => row.id))
+  }
+  return true
 }
 
-export function scheduleSync(delay = 1800): void {
+async function drainQueue(): Promise<void> {
+  sync.status = 'syncing'
+  let ok = true
+  try {
+    while (queuedJob) {
+      const mode = queuedJob
+      queuedJob = null
+      const uid = currentUserId()
+      if (!supabase || !uid) break
+
+      let jobOk = true
+      if (mode === 'full') {
+        const pulled = await pullAttempts(uid)
+        if (currentUserId() !== uid) {
+          if (currentUserId()) queuedJob = 'full'
+          continue
+        }
+        if (!pulled) jobOk = false
+      }
+
+      // 拉取期间切换了账号：丢弃旧账号的推送，并为新账号排一次完整同步
+      if (currentUserId() !== uid) {
+        if (currentUserId()) queuedJob = 'full'
+        continue
+      }
+
+      const pushed = await pushAttempts(uid)
+      if (currentUserId() !== uid) {
+        if (currentUserId()) queuedJob = 'full'
+        continue
+      }
+      if (!pushed) jobOk = false
+      if (!jobOk) ok = false
+    }
+  } catch {
+    ok = false
+  } finally {
+    activeRun = null
+  }
+
+  if (!currentUserId()) {
+    sync.status = 'idle'
+    return
+  }
+  if (ok) {
+    sync.status = 'ok'
+    sync.lastAt = new Date().toISOString()
+    retryDelay = 0
+    if (retryTimer) {
+      clearTimeout(retryTimer)
+      retryTimer = null
+    }
+  } else {
+    sync.status = 'error'
+    scheduleRetry()
+  }
+}
+
+function enqueue(mode: SyncJob): Promise<void> {
+  if (!supabase || !auth.user) return Promise.resolve()
+  if (retryTimer) {
+    clearTimeout(retryTimer)
+    retryTimer = null
+  }
+  if (queuedJob !== 'full') {
+    queuedJob = mode === 'full' ? 'full' : (queuedJob ?? 'push')
+  }
+  if (!activeRun) activeRun = drainQueue()
+  return activeRun
+}
+
+function scheduleRetry(): void {
+  if (!supabase || !auth.user || retryTimer) return
+  retryDelay = retryDelay ? Math.min(retryDelay * 2, RETRY_MAX) : RETRY_BASE
+  retryTimer = setTimeout(() => {
+    retryTimer = null
+    void fullSync()
+  }, retryDelay)
+}
+
+/** 仅上传待同步记录；会与正在进行的同步合并排队 */
+export function pushPending(): Promise<void> {
+  return enqueue('push')
+}
+
+/** 先拉取云端增量，再上传本地待同步记录 */
+export function fullSync(): Promise<void> {
+  return enqueue('full')
+}
+
+export function pullRemote(): Promise<void> {
+  return enqueue('full')
+}
+
+export function scheduleSync(delay = 1500): void {
   if (!supabase || !auth.user) return
-  if (timer) clearTimeout(timer)
-  timer = setTimeout(() => {
-    timer = null
-    void pushPending()
+  if (debounceTimer) clearTimeout(debounceTimer)
+  debounceTimer = setTimeout(() => {
+    debounceTimer = null
+    void enqueue('push')
   }, delay)
 }
 
@@ -133,9 +234,14 @@ export function startAutoSync(): void {
   if (started) return
   started = true
 
-  window.addEventListener('qz:attempts-changed', () => scheduleSync(2200))
+  window.addEventListener('qz:attempts-changed', () => scheduleSync(1500))
   window.addEventListener('qz:auth-changed', () => {
-    if (auth.user) void fullSync()
+    if (auth.user) {
+      void fullSync()
+    } else {
+      queuedJob = null
+      sync.status = 'idle'
+    }
   })
   window.addEventListener('online', () => void fullSync())
   document.addEventListener('visibilitychange', () => {

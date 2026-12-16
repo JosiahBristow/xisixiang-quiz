@@ -16,6 +16,8 @@ const router = useRouter()
 const SESSION_KEY = 'qz.exam.session.v1'
 const letters = ['A', 'B', 'C', 'D', 'E', 'F']
 const RING_C = 2 * Math.PI * 68
+/** 切屏达到该次数即自动交卷（模拟考试强制开启，不受设置控制） */
+const MAX_LEAVE = 3
 
 /** 标准卷结构：20 道单选 + 10 道多选 */
 const SINGLE_TARGET = 20
@@ -31,11 +33,15 @@ const elapsed = ref(0)
 const restored = ref(false)
 const sheetOpen = ref(false)
 const confirmSubmit = ref(false)
+const focusWarn = ref(false)
+const leaveCount = ref(0)
+const focusSubmitted = ref(false)
 
 let startedAt = 0
 let timerHandle: ReturnType<typeof setInterval> | null = null
 let sessionShuffle = false
 let optionSeed = 0
+let lastLeaveAt = 0
 
 const total = computed(() => questions.value.length)
 const current = computed<Question | undefined>(() => questions.value[index.value])
@@ -203,6 +209,7 @@ function persist() {
         elapsed: elapsed.value,
         shuffle: sessionShuffle,
         optionSeed,
+        leaves: leaveCount.value,
       }),
     )
   } catch {
@@ -234,6 +241,10 @@ function start() {
   restored.value = false
   sheetOpen.value = false
   confirmSubmit.value = false
+  focusWarn.value = false
+  leaveCount.value = 0
+  focusSubmitted.value = false
+  lastLeaveAt = 0
   phase.value = 'running'
   persist()
   startTimer()
@@ -256,6 +267,7 @@ function restore() {
       elapsed?: number
       shuffle?: boolean
       optionSeed?: number
+      leaves?: number
     }
     const list = (saved.ids ?? [])
       .map((id) => questionById.get(id))
@@ -279,6 +291,7 @@ function restore() {
     Object.assign(answers, saved.answers ?? {})
     index.value = Math.min(Math.max(saved.index ?? 0, 0), ordered.length - 1)
     elapsed.value = Math.max(saved.elapsed ?? 0, 0)
+    leaveCount.value = Math.max(saved.leaves ?? 0, 0)
     phase.value = 'running'
     restored.value = true
     startTimer()
@@ -321,7 +334,7 @@ function askSubmit() {
   confirmSubmit.value = true
 }
 
-function submit() {
+function submit(auto = false) {
   if (phase.value !== 'running') return
   const entries = questions.value
     .filter((q) => (answers[q.id]?.length ?? 0) > 0)
@@ -333,9 +346,36 @@ function submit() {
   stopTimer()
   confirmSubmit.value = false
   sheetOpen.value = false
+  focusWarn.value = false
+  focusSubmitted.value = auto
   phase.value = 'result'
   clearSession()
   window.scrollTo({ top: 0 })
+}
+
+/** 离开页面记一次切屏，满 MAX_LEAVE 次自动交卷 */
+function noteLeave() {
+  if (phase.value !== 'running') return
+  const now = Date.now()
+  if (now - lastLeaveAt < 1000) return
+  lastLeaveAt = now
+  leaveCount.value += 1
+  if (leaveCount.value >= MAX_LEAVE) {
+    submit(true)
+    return
+  }
+  focusWarn.value = true
+  persist()
+}
+
+function onVisibilityChange() {
+  if (document.visibilityState === 'hidden') noteLeave()
+}
+
+function onWindowBlur() {
+  // 切标签页时 blur 与 visibilitychange 会同时触发，交给后者统计
+  if (document.visibilityState === 'hidden') return
+  noteLeave()
 }
 
 function abandon() {
@@ -346,6 +386,10 @@ function abandon() {
   index.value = 0
   elapsed.value = 0
   restored.value = false
+  focusWarn.value = false
+  leaveCount.value = 0
+  focusSubmitted.value = false
+  lastLeaveAt = 0
   sessionShuffle = false
   optionSeed = 0
   phase.value = 'setup'
@@ -388,6 +432,7 @@ function rvOptClass(q: Question, i: number) {
 
 function onKey(e: KeyboardEvent) {
   if (phase.value !== 'running') return
+  if (focusWarn.value) return
   if (sheetOpen.value || confirmSubmit.value) {
     if (e.key === 'Escape') {
       sheetOpen.value = false
@@ -419,11 +464,15 @@ function onKey(e: KeyboardEvent) {
 onMounted(() => {
   restore()
   window.addEventListener('keydown', onKey)
+  window.addEventListener('blur', onWindowBlur)
+  document.addEventListener('visibilitychange', onVisibilityChange)
 })
 
 onBeforeUnmount(() => {
   stopTimer()
   window.removeEventListener('keydown', onKey)
+  window.removeEventListener('blur', onWindowBlur)
+  document.removeEventListener('visibilitychange', onVisibilityChange)
 })
 </script>
 
@@ -498,6 +547,9 @@ onBeforeUnmount(() => {
           <li>试卷按单选题、多选题分板块作答，可自由跳题与修改答案</li>
           <li>单选每题 1 分，多选每题 2 分，答错或未答不得分</li>
           <li>交卷后逐题公布正确答案与知识点，答错的题自动进入错题本</li>
+          <li>
+            模拟考试强制开启防切屏：切屏满 {{ MAX_LEAVE }} 次自动交卷，计时不会暂停
+          </li>
         </ul>
 
         <p v-if="!paperTotal" class="pool-empty">
@@ -532,6 +584,13 @@ onBeforeUnmount(() => {
             <b>模拟考试</b>
             <span>{{ index + 1 }} / {{ total }}</span>
           </div>
+          <span
+            v-if="leaveCount > 0"
+            class="leave-badge"
+            :title="`已切屏 ${leaveCount} 次，满 ${MAX_LEAVE} 次自动交卷`"
+          >
+            切屏 {{ leaveCount }}/{{ MAX_LEAVE }}
+          </span>
           <div class="run-timer">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round">
               <circle cx="12" cy="12" r="8.5" />
@@ -650,6 +709,10 @@ onBeforeUnmount(() => {
           <p class="final-sub">
             答对 {{ stats.correct }} / {{ total }} 题 · 错误 {{ stats.wrong }} · 未作答 {{ stats.skipped }} · 用时
             {{ durationText }}
+          </p>
+
+          <p v-if="focusSubmitted" class="final-note bad">
+            切屏已达 {{ leaveCount }} 次，本次考试被自动交卷。
           </p>
 
           <div class="final-score">
@@ -782,7 +845,33 @@ onBeforeUnmount(() => {
           </p>
           <div class="confirm-actions">
             <button class="btn btn-ghost" @click="confirmSubmit = false">再检查一下</button>
-            <button class="btn btn-primary" @click="submit">确认交卷</button>
+            <button class="btn btn-primary" @click="submit()">确认交卷</button>
+          </div>
+        </div>
+      </div>
+    </transition>
+
+    <!-- 切屏提醒 -->
+    <transition name="fade">
+      <div
+        v-if="focusWarn && phase === 'running'"
+        class="sheet-mask"
+        role="alertdialog"
+        aria-modal="true"
+        aria-labelledby="leave-title"
+      >
+        <div class="confirm guard-card card">
+          <span class="guard-icon" aria-hidden="true">!</span>
+          <h3 id="leave-title">检测到切屏</h3>
+          <p>
+            这是第 <b>{{ leaveCount }}</b> / {{ MAX_LEAVE }} 次。考试期间请保持本页面在前台，
+            再切屏 {{ MAX_LEAVE - leaveCount }} 次将自动交卷。
+          </p>
+          <p class="guard-note">
+            切屏记录会随考试保存，刷新页面也不会重置；计时不会暂停。
+          </p>
+          <div class="confirm-actions">
+            <button class="btn btn-primary" @click="focusWarn = false">继续答题</button>
           </div>
         </div>
       </div>
@@ -1118,6 +1207,19 @@ onBeforeUnmount(() => {
   font-size: 12px;
   color: var(--muted);
   font-variant-numeric: tabular-nums;
+}
+
+.leave-badge {
+  flex-shrink: 0;
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--bad-line);
+  background: var(--bad-soft);
+  color: var(--bad);
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
 .run-timer {
@@ -1576,6 +1678,44 @@ onBeforeUnmount(() => {
   margin-top: 22px;
 }
 
+.guard-card {
+  width: min(400px, 100%);
+  border-color: var(--bad-line);
+  text-align: center;
+}
+
+.guard-icon {
+  display: grid;
+  place-items: center;
+  width: 48px;
+  height: 48px;
+  margin: 0 auto 14px;
+  border-radius: 50%;
+  background: var(--bad-soft);
+  border: 1px solid var(--bad-line);
+  color: var(--bad);
+  font-size: 24px;
+  font-weight: 700;
+}
+
+.guard-card p b {
+  color: var(--bad);
+}
+
+.guard-note {
+  margin-top: 6px;
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+.guard-card .confirm-actions {
+  justify-content: center;
+}
+
+.guard-card .confirm-actions .btn {
+  min-width: 140px;
+}
+
 /* ---------- 结果 ---------- */
 .result-wrap {
   max-width: 820px;
@@ -1713,6 +1853,12 @@ onBeforeUnmount(() => {
   margin-top: 18px;
   font-size: 11.5px;
   color: var(--muted);
+}
+
+.final-note.bad {
+  margin-top: 10px;
+  color: var(--bad);
+  font-weight: 600;
 }
 
 /* ---------- 逐题回顾 ---------- */

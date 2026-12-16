@@ -1,6 +1,6 @@
 import { computed, reactive, watch } from 'vue'
 import { supabase } from '../lib/supabase'
-import { readJSON, writeJSON } from '../lib/storage'
+import { readJSON, removeKey, writeJSON } from '../lib/storage'
 import { auth } from './auth'
 
 interface FavoriteEntry {
@@ -12,6 +12,10 @@ interface FavoriteEntry {
 
 const KEY = 'qz.favorites.v2'
 const LEGACY_KEY = 'qz.favorites.v1'
+
+function accountKey(userId: string): string {
+  return `${KEY}.${userId}`
+}
 
 function normalize(items: unknown): FavoriteEntry[] {
   if (!Array.isArray(items)) return []
@@ -26,20 +30,56 @@ function normalize(items: unknown): FavoriteEntry[] {
     }))
 }
 
+function loadBucket(key: string): FavoriteEntry[] {
+  const raw = readJSON<unknown>(key, null)
+  return raw === null ? [] : normalize(raw)
+}
+
 function loadEntries(): FavoriteEntry[] {
   const raw = readJSON<unknown>(KEY, null)
   if (raw !== null) return normalize(raw)
   const legacy = readJSON<unknown>(LEGACY_KEY, [])
   const migrated = normalize(legacy)
   if (migrated.length) writeJSON(KEY, migrated)
+  if (migrated.length) removeKey(LEGACY_KEY)
   return migrated
 }
 
+let ownerId: string | null = null
 const state = reactive<FavoriteEntry[]>(loadEntries())
 
-function persist() {
-  writeJSON(KEY, state)
+function persist(): void {
+  writeJSON(ownerId ? accountKey(ownerId) : KEY, state)
 }
+
+/** 登录时把访客收藏并入账号，退出时切回访客收藏，避免账号间串数据 */
+function switchAccount(nextId: string | null): void {
+  if (nextId === ownerId) return
+  const previousOwner = ownerId
+  let next = nextId ? loadBucket(accountKey(nextId)) : loadBucket(KEY)
+
+  if (nextId && previousOwner === null && state.length) {
+    const map = new Map(next.map((item) => [item.id, item]))
+    for (const guest of state) {
+      const current = map.get(guest.id)
+      if (!current || Date.parse(guest.updatedAt) > Date.parse(current.updatedAt)) {
+        map.set(guest.id, { ...guest })
+      }
+    }
+    next = [...map.values()]
+    writeJSON(accountKey(nextId), next)
+    removeKey(KEY)
+  }
+
+  state.splice(0, state.length, ...next)
+  ownerId = nextId
+}
+
+watch(
+  () => auth.user?.id ?? null,
+  (id) => switchAccount(id),
+  { immediate: true, flush: 'sync' },
+)
 
 /** 按收藏时间倒序，已删除的墓碑不展示 */
 export const favorites = computed(() =>
@@ -95,7 +135,9 @@ export function clearFavorites(): void {
 }
 
 let syncing = false
+let pendingSync = false
 let syncTimeout: ReturnType<typeof setTimeout> | null = null
+let retryTimeout: ReturnType<typeof setTimeout> | null = null
 let started = false
 
 function scheduleFavoritesSync(delay = 700): void {
@@ -107,57 +149,100 @@ function scheduleFavoritesSync(delay = 700): void {
   }, delay)
 }
 
-/** 拉取云端后按 updatedAt 合并，再上传本地较新的收藏与删除墓碑 */
+function scheduleFavoritesRetry(): void {
+  if (!supabase || !auth.user || retryTimeout) return
+  retryTimeout = setTimeout(() => {
+    retryTimeout = null
+    void syncFavorites()
+  }, 15_000)
+}
+
+/** 拉取云端后按 updatedAt 合并，只上传本地较新的收藏与删除墓碑 */
 async function syncFavorites(): Promise<void> {
-  if (!supabase || !auth.user || syncing) return
+  if (!supabase || !auth.user) return
+  if (syncing) {
+    pendingSync = true
+    return
+  }
   const uid = auth.user.id
   syncing = true
+  let failed = false
   try {
     const { data, error } = await supabase
       .from('favorites')
       .select('question_id,created_at,updated_at,deleted')
       .eq('user_id', uid)
-    if (error) return
+    if (error) {
+      failed = true
+      return
+    }
+    // 请求期间切换账号或退出登录时丢弃本次结果
+    if (!auth.user || auth.user.id !== uid || ownerId !== uid) return
 
-    const merged = new Map(state.map((item) => [item.id, item]))
     const rows = (data ?? []) as {
       question_id: string
       created_at: string
       updated_at: string | null
       deleted: boolean | null
     }[]
+    const remoteMap = new Map<string, FavoriteEntry>()
     for (const row of rows) {
-      const remote: FavoriteEntry = {
+      remoteMap.set(row.question_id, {
         id: row.question_id,
         at: row.created_at,
         updatedAt: row.updated_at || row.created_at,
         deleted: Boolean(row.deleted),
+      })
+    }
+
+    const localMap = new Map(state.map((item) => [item.id, item]))
+    const merged = new Map(localMap)
+    const upload: FavoriteEntry[] = []
+    for (const local of localMap.values()) {
+      const remote = remoteMap.get(local.id)
+      if (!remote) {
+        upload.push(local)
+        continue
       }
-      const local = merged.get(remote.id)
-      if (!local || Date.parse(remote.updatedAt) > Date.parse(local.updatedAt)) {
-        merged.set(remote.id, remote)
-      }
+      const localTime = Date.parse(local.updatedAt) || 0
+      const remoteTime = Date.parse(remote.updatedAt) || 0
+      if (localTime > remoteTime) upload.push(local)
+      else if (remoteTime > localTime) merged.set(local.id, remote)
+    }
+    for (const remote of remoteMap.values()) {
+      if (!localMap.has(remote.id)) merged.set(remote.id, remote)
     }
 
     state.splice(0, state.length, ...merged.values())
     persist()
 
-    if (state.length) {
-      const payload = state.map((item) => ({
+    if (upload.length) {
+      const payload = upload.map((item) => ({
         user_id: uid,
         question_id: item.id,
         created_at: item.at,
         updated_at: item.updatedAt,
         deleted: item.deleted,
       }))
-      await supabase
+      const { error: pushError } = await supabase
         .from('favorites')
         .upsert(payload, { onConflict: 'user_id,question_id' })
+      if (pushError) failed = true
+    }
+    if (retryTimeout) {
+      clearTimeout(retryTimeout)
+      retryTimeout = null
     }
   } catch {
-    /* 网络异常时保留本地收藏，下次再同步 */
+    failed = true
   } finally {
     syncing = false
+    if (pendingSync) {
+      pendingSync = false
+      if (supabase && auth.user) void syncFavorites()
+    } else if (failed) {
+      scheduleFavoritesRetry()
+    }
   }
 }
 

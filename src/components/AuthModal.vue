@@ -171,6 +171,7 @@ async function logout() {
 }
 
 async function doSync() {
+  if (sync.status === 'syncing') return
   await fullSync()
 }
 
@@ -322,7 +323,13 @@ onBeforeUnmount(() => {
             <b>云同步</b>
             <small>{{ syncText }}</small>
           </div>
-          <button class="btn btn-soft btn-sm" @click="doSync">立即同步</button>
+          <button
+            class="btn btn-soft btn-sm"
+            :disabled="sync.status === 'syncing'"
+            @click="doSync"
+          >
+            {{ sync.status === 'syncing' ? '同步中…' : '立即同步' }}
+          </button>
         </div>
 
         <div class="m-actions">
